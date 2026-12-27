@@ -25,3 +25,6 @@ Desktop.ini
 .vscode/
 .idea/
 .claude/
+
+# Upload copy for GitHub settings (the README uses docs/images/)
+/social-preview.png

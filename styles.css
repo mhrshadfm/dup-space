@@ -1,5 +1,5 @@
 /* ==========================================================================
-   SPACES - macOS Sonoma Minimalist Aesthetic Design System
+   DUP SPACE - macOS Sonoma Minimalist Aesthetic Design System
    ========================================================================== */
 
 :root {
@@ -320,6 +320,11 @@ body.window-maximized {
   transform: translateY(0) scale(0.98);
 }
 
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .btn-icon-ghost {
   width: 32px;
   height: 32px;
@@ -358,17 +363,21 @@ body.window-maximized {
 }
 
 /* Custom Minimalist Scrollbar */
-.main-content::-webkit-scrollbar {
+.main-content::-webkit-scrollbar,
+.sheet-container::-webkit-scrollbar {
   width: 8px;
 }
-.main-content::-webkit-scrollbar-track {
+.main-content::-webkit-scrollbar-track,
+.sheet-container::-webkit-scrollbar-track {
   background: transparent;
 }
-.main-content::-webkit-scrollbar-thumb {
+.main-content::-webkit-scrollbar-thumb,
+.sheet-container::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.12);
   border-radius: 4px;
 }
-.main-content::-webkit-scrollbar-thumb:hover {
+.main-content::-webkit-scrollbar-thumb:hover,
+.sheet-container::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.22);
 }
 
@@ -625,6 +634,10 @@ body.window-maximized {
 
 /* Account Name Pill Badge */
 .space-pill-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 600;
   padding: 2px 8px;
@@ -1345,6 +1358,11 @@ body.window-maximized {
   pointer-events: none;
 }
 
+.toast-message {
+  max-width: 70vw;
+  overflow-wrap: anywhere;
+}
+
 .toast-icon {
   color: var(--apple-green);
   font-size: 14px;
@@ -1353,6 +1371,18 @@ body.window-maximized {
 
 .toast.error .toast-icon {
   color: var(--apple-red);
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* Utility */

@@ -1,5 +1,5 @@
 // ==========================================================================
-// SPACES - Frontend Renderer & Interactive Controller
+// DUP SPACE - Frontend Renderer & Interactive Controller
 // ==========================================================================
 
 let currentSpaces = [];
@@ -8,6 +8,7 @@ let selectedExeData = null;
 let activeContextSpace = null;
 let deletingSpace = null;
 let toastTimeout = null;
+let previewRequest = 0;
 
 // DOM Elements
 const btnClose = document.getElementById('btn-close');
@@ -19,6 +20,7 @@ const clearSearchBtn = document.getElementById('clear-search-btn');
 const btnNewSpace = document.getElementById('btn-new-space');
 const btnSettings = document.getElementById('btn-settings');
 const spacesCountBadge = document.getElementById('spaces-count-badge');
+const storageNote = document.getElementById('storage-note');
 
 const emptyState = document.getElementById('empty-state');
 const emptyDropzone = document.getElementById('empty-dropzone');
@@ -103,6 +105,11 @@ function showToast(message, type = 'success') {
   }, 3200);
 }
 
+// Electron wraps errors from the main process in technical text. Show only the message.
+function errorText(err) {
+  return String(err?.message || err).replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
+}
+
 // ==========================================================================
 // INITIALIZATION & STORE
 // ==========================================================================
@@ -111,6 +118,8 @@ async function init() {
   setupWindowControls();
   setupEventListeners();
   await loadStoreData();
+  document.getElementById('app-version').textContent = `Version ${await window.api.getVersion()}`;
+  setInterval(refreshLaunchTimes, 60000);
 }
 
 async function loadStoreData() {
@@ -118,11 +127,19 @@ async function loadStoreData() {
     const store = await window.api.getStore();
     currentSpaces = store.spaces || [];
     currentSettings = store.settings || { baseDir: 'C:\\AppSpaces' };
-    settingBaseDir.value = currentSettings.baseDir;
+    showBaseDir();
     renderSpaces();
+    if (store.recovered) {
+      showToast('Your spaces list was damaged, so the last backup was restored.');
+    }
   } catch (err) {
-    showToast(`Failed to load data: ${err.message}`, 'error');
+    showToast(`Could not load your spaces: ${errorText(err)}`, 'error');
   }
+}
+
+function showBaseDir() {
+  settingBaseDir.value = currentSettings.baseDir;
+  storageNote.textContent = currentSettings.baseDir;
 }
 
 // ==========================================================================
@@ -173,9 +190,18 @@ function getModeDisplay(mode) {
       return { tag: 'IDE Mode', icon: '⚡', hint: 'Isolated Data & Extensions' };
     case 'browser':
       return { tag: 'Chromium Mode', icon: '🌐', hint: 'Isolated User Data' };
+    case 'firefox':
+      return { tag: 'Firefox Mode', icon: '🦊', hint: 'Isolated Firefox Profile' };
     default:
       return { tag: 'Standard Mode', icon: '📦', hint: 'Isolated AppData' };
   }
+}
+
+function refreshLaunchTimes() {
+  currentSpaces.forEach(space => {
+    const label = spacesGrid.querySelector(`[data-id="${space.id}"] .card-meta-time span`);
+    if (label) label.textContent = formatRelativeTime(space.lastLaunched);
+  });
 }
 
 function renderSpaces() {
@@ -220,7 +246,7 @@ function renderSpaces() {
     const lastLaunched = formatRelativeTime(space.lastLaunched);
 
     const iconHtml = space.icon
-      ? `<img src="${space.icon}" class="card-icon-img" alt="${escapeHtml(space.appName)}" />`
+      ? `<img src="${escapeHtml(space.icon)}" class="card-icon-img" alt="${escapeHtml(space.appName)}" />`
       : `<div class="card-icon-fallback">${escapeHtml(space.appName.charAt(0) || 'S')}</div>`;
 
     card.innerHTML = `
@@ -293,7 +319,6 @@ function escapeHtml(str) {
 
 async function handleLaunch(space, buttonEl) {
   try {
-    const originalContent = buttonEl.innerHTML;
     buttonEl.disabled = true;
     buttonEl.innerHTML = `
       <span style="display:inline-block; animation: spin 1s linear infinite;">✦</span>
@@ -308,17 +333,15 @@ async function handleLaunch(space, buttonEl) {
       renderSpaces();
     }
   } catch (err) {
-    showToast(`Launch failed: ${err.message}`, 'error');
+    showToast(errorText(err), 'error');
   } finally {
-    if (buttonEl) {
-      buttonEl.disabled = false;
-      buttonEl.innerHTML = `
-        <svg viewBox="0 0 24 24" style="width:13px; height:13px; fill:currentColor;">
-          <path d="M8 5v14l11-7z"/>
-        </svg>
-        <span>Launch</span>
-      `;
-    }
+    buttonEl.disabled = false;
+    buttonEl.innerHTML = `
+      <svg viewBox="0 0 24 24">
+        <path d="M8 5v14l11-7z"/>
+      </svg>
+      <span>Launch</span>
+    `;
   }
 }
 
@@ -330,9 +353,12 @@ function openContextMenu(space, anchorBtn) {
   activeContextSpace = space;
   const rect = anchorBtn.getBoundingClientRect();
 
-  contextMenu.style.top = `${rect.bottom + 6}px`;
-  contextMenu.style.left = `${Math.min(rect.right - 180, window.innerWidth - 230)}px`;
   contextMenu.classList.remove('hidden');
+  const { offsetWidth: width, offsetHeight: height } = contextMenu;
+  const below = rect.bottom + 6;
+  const top = below + height + 8 <= window.innerHeight ? below : rect.top - height - 6;
+  contextMenu.style.top = `${Math.max(8, top)}px`;
+  contextMenu.style.left = `${Math.max(8, Math.min(rect.right - 180, window.innerWidth - width - 8))}px`;
 }
 
 function closeContextMenu() {
@@ -397,16 +423,16 @@ function setExecutable(exeInfo) {
   unselectedAppDropzone.classList.add('hidden');
   selectedAppBox.classList.remove('hidden');
 
-  // Suggest default space name if empty
+  // Suggest a space name that this app doesn't use yet
   if (!inputSpaceName.value.trim()) {
-    const existing = currentSpaces.filter(s => s.appName === exeInfo.appName);
-    if (existing.length === 0) {
-      inputSpaceName.value = 'Work';
-    } else if (existing.length === 1) {
-      inputSpaceName.value = 'Personal';
-    } else {
-      inputSpaceName.value = `Account ${existing.length + 1}`;
+    const taken = currentSpaces
+      .filter(s => s.appName.toLowerCase() === exeInfo.appName.toLowerCase())
+      .map(s => s.name.toLowerCase());
+    let suggestion = ['Work', 'Personal'].find(name => !taken.includes(name.toLowerCase()));
+    for (let n = 3; !suggestion; n++) {
+      if (!taken.includes(`account ${n}`)) suggestion = `Account ${n}`;
     }
+    inputSpaceName.value = suggestion;
   }
 
   // Update mode badge
@@ -424,17 +450,18 @@ async function handleBrowseExe() {
       setExecutable(res);
     }
   } catch (err) {
-    showToast(`Failed to select app: ${err.message}`, 'error');
+    showToast(errorText(err), 'error');
   }
 }
 
-function updateProfilePreview() {
-  const base = currentSettings.baseDir || 'C:\\AppSpaces';
-  const app = selectedExeData ? selectedExeData.appName : 'AppName';
-  const space = inputSpaceName.value.trim() || 'SpaceName';
-  const cleanApp = app.replace(/[<>:"/\\|?*\s]/g, '_');
-  const cleanSpace = space.replace(/[<>:"/\\|?*\s]/g, '_');
-  profilePreviewPath.textContent = `${base}\\${cleanApp}_${cleanSpace}`;
+async function updateProfilePreview() {
+  const request = ++previewRequest;
+  const folder = await window.api.previewFolder(
+    selectedExeData ? selectedExeData.appName : 'AppName',
+    inputSpaceName.value.trim() || 'SpaceName'
+  );
+  // Ignore answers that arrive after newer typing.
+  if (request === previewRequest) profilePreviewPath.textContent = folder;
 }
 
 async function handleCreateSpace() {
@@ -469,18 +496,19 @@ async function handleCreateSpace() {
     exePath: selectedExeData.exePath,
     appMode: effectiveMode,
     customArgs: inputCustomArgs.value.trim(),
-    icon: selectedExeData.icon,
-    customBaseDir: currentSettings.baseDir
+    icon: selectedExeData.icon
   };
 
   try {
     const created = await window.api.createSpace(payload);
     currentSpaces.push(created);
+    searchInput.value = '';
+    clearSearchBtn.classList.add('hidden');
     renderSpaces();
     closeCreationSheet();
     showToast(`Space created for ${created.appName} (${created.name})!`);
   } catch (err) {
-    showToast(`Failed to create space: ${err.message}`, 'error');
+    showToast(errorText(err), 'error');
   }
 }
 
@@ -493,10 +521,7 @@ function openDeleteModal(space) {
   deletingSpace = space;
   deleteSubtitle.textContent = `Are you sure you want to remove "${space.appName} (${space.name})"?`;
 
-  const base = currentSettings.baseDir || 'C:\\AppSpaces';
-  const cleanApp = space.appName.replace(/[<>:"/\\|?*\s]/g, '_');
-  const cleanSpace = space.name.replace(/[<>:"/\\|?*\s]/g, '_');
-  deleteFolderPath.textContent = `${base}\\${cleanApp}_${cleanSpace}`;
+  deleteFolderPath.textContent = space.profileRoot;
 
   checkDeleteData.checked = true;
   deleteModal.classList.remove('hidden');
@@ -508,18 +533,25 @@ function closeDeleteModal() {
 }
 
 async function confirmDelete() {
-  if (!deletingSpace) return;
+  if (!deletingSpace || btnConfirmDelete.disabled) return;
+  btnConfirmDelete.disabled = true;
   try {
     const spaceId = deletingSpace.id;
     const deleteData = checkDeleteData.checked;
-    await window.api.deleteSpace(spaceId, deleteData);
+    const res = await window.api.deleteSpace(spaceId, deleteData);
 
     currentSpaces = currentSpaces.filter(s => s.id !== spaceId);
     renderSpaces();
     closeDeleteModal();
-    showToast('Space removed successfully.');
+    if (res.leftover) {
+      showToast(`Space removed, but some files are left in ${res.leftover}`, 'error');
+    } else {
+      showToast('Space removed.');
+    }
   } catch (err) {
-    showToast(`Failed to delete space: ${err.message}`, 'error');
+    showToast(errorText(err), 'error');
+  } finally {
+    btnConfirmDelete.disabled = false;
   }
 }
 
@@ -529,7 +561,7 @@ async function confirmDelete() {
 
 function openSettingsModal() {
   closeContextMenu();
-  settingBaseDir.value = currentSettings.baseDir || 'C:\\AppSpaces';
+  showBaseDir();
   settingsModal.classList.remove('hidden');
 }
 
@@ -541,13 +573,12 @@ async function handleBrowseBaseDir() {
   try {
     const folder = await window.api.selectFolder();
     if (folder) {
-      settingBaseDir.value = folder;
-      currentSettings.baseDir = folder;
-      await window.api.saveSettings({ baseDir: folder });
-      showToast(`Storage directory set to: ${folder}`);
+      currentSettings = await window.api.saveSettings({ baseDir: folder });
+      showBaseDir();
+      showToast(`New spaces will be stored in ${folder}`);
     }
   } catch (err) {
-    showToast(`Could not select folder: ${err.message}`, 'error');
+    showToast(errorText(err), 'error');
   }
 }
 
@@ -555,16 +586,32 @@ async function handleCreateAppShortcut() {
   try {
     const res = await window.api.createAppDesktopShortcut();
     if (res && res.success) {
-      showToast('Spaces shortcut created on Desktop!');
+      showToast('Dup Space shortcut added to your desktop!');
     }
   } catch (err) {
-    showToast(`Failed to create shortcut: ${err.message}`, 'error');
+    showToast(errorText(err), 'error');
   }
 }
 
 // ==========================================================================
 // EVENT LISTENERS & SHORTCUTS
 // ==========================================================================
+
+function isOpen(modal) {
+  return !modal.classList.contains('hidden');
+}
+
+async function handleDroppedFiles(files) {
+  dragOverlay.classList.add('hidden');
+  if (!files || !files.length) return;
+  try {
+    const program = await window.api.inspectExe(window.api.getPathForFile(files[0]));
+    if (isOpen(creationModal)) setExecutable(program);
+    else openCreationSheet(program);
+  } catch (err) {
+    showToast(errorText(err), 'error');
+  }
+}
 
 function setupEventListeners() {
   // Search
@@ -631,29 +678,7 @@ function setupEventListeners() {
     e.preventDefault();
     e.stopPropagation();
     unselectedAppDropzone.classList.remove('drag-active');
-
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
-      const file = files[0];
-      let filePath = '';
-      if (window.api && typeof window.api.getPathForFile === 'function') {
-        try {
-          filePath = window.api.getPathForFile(file);
-        } catch (err) {}
-      }
-      if (!filePath) filePath = file.path || '';
-
-      if (filePath && filePath.toLowerCase().endsWith('.exe')) {
-        try {
-          const inspected = await window.api.inspectExe(filePath);
-          setExecutable(inspected);
-        } catch (err) {
-          showToast(`Could not load executable: ${err.message}`, 'error');
-        }
-      } else {
-        showToast('Please drop a valid Windows executable (.exe)', 'error');
-      }
-    }
+    await handleDroppedFiles(e.dataTransfer.files);
   });
 
   // Quick pills
@@ -669,11 +694,11 @@ function setupEventListeners() {
 
   // Advanced accordion
   btnToggleAdvanced.addEventListener('click', () => {
-    const isOpen = advancedDrawer.classList.toggle('open');
-    btnToggleAdvanced.classList.toggle('expanded', isOpen);
+    const expanded = advancedDrawer.classList.toggle('open');
+    btnToggleAdvanced.classList.toggle('expanded', expanded);
     const label = document.getElementById('advanced-toggle-label');
     if (label) {
-      label.textContent = isOpen ? 'Advanced Options ▴' : 'Advanced Options ▾';
+      label.textContent = expanded ? 'Advanced Options ▴' : 'Advanced Options ▾';
     }
   });
 
@@ -712,10 +737,10 @@ function setupEventListeners() {
     const space = activeContextSpace;
     closeContextMenu();
     try {
-      const res = await window.api.createDesktopShortcut(space.id);
+      await window.api.createDesktopShortcut(space.id);
       showToast(`Desktop shortcut created for ${space.appName} (${space.name})!`);
     } catch (err) {
-      showToast(`Shortcut failed: ${err.message}`, 'error');
+      showToast(errorText(err), 'error');
     }
   });
 
@@ -729,7 +754,7 @@ function setupEventListeners() {
         showToast(`Exported launch script to: ${res.exportedPath}`);
       }
     } catch (err) {
-      showToast(`Export failed: ${err.message}`, 'error');
+      showToast(errorText(err), 'error');
     }
   });
 
@@ -741,7 +766,7 @@ function setupEventListeners() {
       await window.api.openFolder(space.id);
       showToast(`Opened folder for ${space.appName} (${space.name})`);
     } catch (err) {
-      showToast(`Could not open folder: ${err.message}`, 'error');
+      showToast(errorText(err), 'error');
     }
   });
 
@@ -752,9 +777,12 @@ function setupEventListeners() {
   });
 
   // Close context menu on outside click
-  window.addEventListener('click', () => {
-    closeContextMenu();
-  });
+  window.addEventListener('click', closeContextMenu);
+  window.addEventListener('resize', closeContextMenu);
+  document.querySelector('.main-content').addEventListener('scroll', closeContextMenu);
+
+  // A space started from its desktop shortcut
+  window.api.onSpacesChanged(loadStoreData);
 
   // Drag & Drop Handling
   window.addEventListener('dragover', (e) => {
@@ -776,32 +804,7 @@ function setupEventListeners() {
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    dragOverlay.classList.add('hidden');
-
-    const files = e.dataTransfer.files;
-    if (files && files.length > 0) {
-      const file = files[0];
-      let filePath = '';
-      if (window.api && typeof window.api.getPathForFile === 'function') {
-        try {
-          filePath = window.api.getPathForFile(file);
-        } catch (err) {}
-      }
-      if (!filePath) {
-        filePath = file.path || '';
-      }
-
-      if (filePath && filePath.toLowerCase().endsWith('.exe')) {
-        try {
-          const inspected = await window.api.inspectExe(filePath);
-          openCreationSheet(inspected);
-        } catch (err) {
-          showToast(`Could not load executable: ${err.message}`, 'error');
-        }
-      } else {
-        showToast('Please drop a valid Windows executable (.exe)', 'error');
-      }
-    }
+    await handleDroppedFiles(e.dataTransfer.files);
   });
 
   // Keyboard Shortcuts
@@ -814,7 +817,8 @@ function setupEventListeners() {
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
       e.preventDefault();
-      openCreationSheet();
+      // Don't clear a form that is already being filled in.
+      if (![creationModal, settingsModal, deleteModal].some(isOpen)) openCreationSheet();
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();

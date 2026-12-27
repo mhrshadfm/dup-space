@@ -1,24 +1,61 @@
 {
-  "name": "spaces",
-  "productName": "Spaces",
-  "version": "1.0.0",
-  "description": "Multi-account isolated app runner for Windows 11 with macOS Sonoma aesthetic",
+  "name": "dup-space",
+  "productName": "Dup Space",
+  "version": "1.1.0",
+  "description": "Run separate copies of your Windows apps, each with its own login and data",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/test-engine.js && electron test/test-ui.js"
+    "test": "node test/run-all.js",
+    "dist": "electron-builder --win"
   },
   "keywords": [
-    "spaces",
-    "isolator",
     "multi-account",
+    "app-isolation",
+    "profiles",
     "electron",
-    "windows11"
+    "windows"
   ],
-  "author": "",
+  "homepage": "https://github.com/mhrshadfm/dup-space",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mhrshadfm/dup-space.git"
+  },
+  "author": "mhrshadfm",
   "license": "MIT",
   "type": "commonjs",
   "devDependencies": {
-    "electron": "^45.2.3"
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.mhrshadfm.dupspace",
+    "productName": "Dup Space",
+    "files": [
+      "main.js",
+      "preload.js",
+      "isolation-engine.js",
+      "renderer.js",
+      "index.html",
+      "styles.css",
+      "assets/**"
+    ],
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "artifactName": "Dup-Space-v${version}.${ext}"
+    },
+    "nsis": {
+      "artifactName": "Dup-Space-Setup-v${version}.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Dup Space"
+    }
   }
 }

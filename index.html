@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self';">
-  <title>Spaces</title>
+  <title>Dup Space</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body class="macos-dark">
@@ -28,7 +28,7 @@
     <div class="titlebar-center">
       <div class="app-brand">
         <span class="brand-logo-gem">✦</span>
-        <span class="brand-title">Spaces</span>
+        <span class="brand-title">Dup Space</span>
       </div>
     </div>
 
@@ -82,7 +82,7 @@
         <span id="spaces-count-badge" class="count-pill">0 Spaces</span>
       </div>
       <div class="content-header-right">
-        <span class="subtle-note">C:\AppSpaces</span>
+        <span id="storage-note" class="subtle-note" title="New spaces are stored here"></span>
       </div>
     </section>
 
@@ -97,7 +97,7 @@
             </svg>
           </div>
         </div>
-        <h2 class="empty-title">Drag and drop any app (.exe) here, or click + New Space</h2>
+        <h2 class="empty-title">Drag and drop any app (.exe) or shortcut here, or click + New Space</h2>
         <p class="empty-desc">
           Drop any desktop application to instantly create an isolated, multi-account profile with its own session and data.
         </p>
@@ -216,6 +216,7 @@
                   <option value="auto">Auto-Detect (Recommended)</option>
                   <option value="ide">IDE Mode (Antigravity, VS Code, Cursor)</option>
                   <option value="browser">Browser / Electron Mode (Chrome, Discord, Slack)</option>
+                  <option value="firefox">Firefox Mode (Firefox, Waterfox, LibreWolf)</option>
                   <option value="standard">Standard App Mode (Environment Redirection)</option>
                 </select>
                 <div class="field-hint" id="mode-hint">
@@ -265,7 +266,7 @@
       <div class="sheet-header">
         <div>
           <h2 class="sheet-title">Preferences</h2>
-          <p class="sheet-subtitle">Configure Spaces default storage and shortcuts</p>
+          <p class="sheet-subtitle">Choose where spaces are stored and manage shortcuts</p>
         </div>
         <button id="btn-close-settings" class="btn-close-sheet" title="Close">✕</button>
       </div>
@@ -284,8 +285,8 @@
 
         <div class="form-row setting-action-row">
           <div>
-            <div class="setting-title">Spaces Desktop Shortcut</div>
-            <div class="field-hint">Place a shortcut for the Spaces app on your Windows Desktop.</div>
+            <div class="setting-title">Dup Space Desktop Shortcut</div>
+            <div class="field-hint">Put a shortcut for Dup Space on your Windows desktop.</div>
           </div>
           <button id="btn-create-app-shortcut" class="btn btn-secondary btn-pill btn-sm">
             Put on Desktop
@@ -293,10 +294,10 @@
         </div>
 
         <div class="about-card">
-          <div class="about-logo">✦ Spaces</div>
-          <div class="about-version">Version 1.0.0 • Windows 11 Edition</div>
+          <div class="about-logo">✦ Dup Space</div>
+          <div class="about-version" id="app-version"></div>
           <div class="about-desc">
-            macOS Sonoma Minimalist Multi-Account Isolator with Detached Session Architecture.
+            Run separate copies of your apps, each with its own login. Made by @mhrshadfm.
           </div>
         </div>
 
@@ -320,7 +321,7 @@
 
       <div class="sheet-body">
         <p class="delete-warning-text">
-          Removing this space will remove it from Spaces.
+          This removes the space from Dup Space, along with its desktop shortcut.
         </p>
 
         <label class="checkbox-container">

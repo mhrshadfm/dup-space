@@ -1,44 +1,61 @@
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
-const { spawn, execSync } = require('child_process');
+const { spawn } = require('child_process');
 
 const DEFAULT_BASE_DIR = 'C:\\AppSpaces';
+const FAKE_SSH_CONNECTION = '127.0.0.1 1234 127.0.0.1 22';
+
+// Variables that belong to the program that started Dup Space. If they leak into
+// a space, Electron apps can start as plain Node or attach to the wrong editor.
+const PARENT_ONLY_ENV = /^(ELECTRON_RUN_AS_NODE|ELECTRON_NO_ATTACH_CONSOLE|ELECTRON_NO_ASAR|CHROME_CRASHPAD_PIPE_NAME|VSCODE_.*)$/i;
+
+// ---------------------------------------------------------------------------
+// Names and folders
+// ---------------------------------------------------------------------------
 
 /**
- * Sanitize a string to be safe for Windows file and folder names.
+ * Make a string safe to use in a Windows file or folder name.
  */
 function sanitizeName(str, fallback = 'Untitled') {
   if (!str) return fallback;
-  return str
-    .replace(/[<>:"/\\|?*]/g, '')
+  const cleaned = String(str)
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
     .trim()
-    .replace(/\s+/g, '_')
-    .substring(0, 64) || fallback;
+    .replace(/\s+/g, '_');
+  // Array.from keeps emoji whole, and Windows drops trailing dots by itself.
+  return Array.from(cleaned).slice(0, 64).join('').replace(/\.+$/, '') || fallback;
 }
 
 /**
- * Returns the folder name for a given app and space name.
- * e.g. Chrome_Work
+ * Folder name for an app and space, e.g. Chrome_Work
  */
 function getProfileFolderName(appName, spaceName) {
-  const cleanApp = sanitizeName(appName);
-  const cleanSpace = sanitizeName(spaceName);
-  return `${cleanApp}_${cleanSpace}`;
+  return `${sanitizeName(appName)}_${sanitizeName(spaceName)}`;
 }
 
-/**
- * Returns the full profile root path.
- */
 function getProfileRoot(baseDir, appName, spaceName) {
   const resolvedBase = baseDir ? path.resolve(baseDir) : DEFAULT_BASE_DIR;
-  const folderName = getProfileFolderName(appName, spaceName);
-  return path.join(resolvedBase, folderName);
+  return path.join(resolvedBase, getProfileFolderName(appName, spaceName));
+}
+
+function folderKey(folder) {
+  return path.resolve(folder).toLowerCase();
 }
 
 /**
- * Creates the required isolation directory structure.
+ * Like getProfileRoot, but never returns a folder that another space already uses.
+ * "Work 1" and "Work_1" both clean up to the same name and would share their logins.
  */
+function getUniqueProfileRoot(baseDir, appName, spaceName, spaces = []) {
+  const used = new Set(spaces.filter(s => s.profileRoot).map(s => folderKey(s.profileRoot)));
+  const root = getProfileRoot(baseDir, appName, spaceName);
+  let candidate = root;
+  for (let n = 2; used.has(folderKey(candidate)); n++) {
+    candidate = `${root}_${n}`;
+  }
+  return candidate;
+}
+
 function ensureProfileDirectories(profileRoot) {
   const dirs = [
     profileRoot,
@@ -48,521 +65,426 @@ function ensureProfileDirectories(profileRoot) {
     path.join(profileRoot, 'Data'),
     path.join(profileRoot, 'Exts')
   ];
-
-  for (const dir of dirs) {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-  }
-
+  for (const dir of dirs) fs.mkdirSync(dir, { recursive: true });
   return dirs;
 }
 
 /**
- * Detect application mode based on executable path / file name.
- * Returns: 'ide' | 'browser' | 'standard'
+ * Throws if a folder can't be created or written to.
+ */
+function assertWritableFolder(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.rmdirSync(fs.mkdtempSync(path.join(dir, '.dupspace-')));
+  } catch (err) {
+    throw new Error(`Dup Space can't write to "${dir}". Choose a different folder.`);
+  }
+}
+
+/**
+ * True only for folders that Dup Space made. Checked before anything is deleted.
+ */
+function isProfileFolder(folder) {
+  return ['launch.bat', 'AppData', 'Data', 'Exts'].every(name => fs.existsSync(path.join(folder, name)));
+}
+
+/**
+ * Permanently delete a space's folder. The rename comes first because Windows refuses it
+ * while any file inside is open, so a running app never loses only half of its data.
+ */
+async function deleteProfileFolder(profileRoot, otherSpaces = []) {
+  if (!fs.existsSync(profileRoot)) return { removed: false };
+
+  if (!isProfileFolder(profileRoot)) {
+    throw new Error(`"${profileRoot}" doesn't look like a Dup Space folder, so it was left alone.`);
+  }
+  const target = folderKey(profileRoot);
+  const overlaps = otherSpaces.some(s => {
+    if (!s.profileRoot) return false;
+    const other = folderKey(s.profileRoot);
+    return other === target || other.startsWith(target + path.sep);
+  });
+  if (overlaps) {
+    throw new Error('Another space keeps its data in this folder, so it was left alone.');
+  }
+
+  const trash = `${path.resolve(profileRoot)}.deleting-${Date.now()}`;
+  try {
+    fs.renameSync(profileRoot, trash);
+  } catch (err) {
+    throw new Error('This space is still in use. Close its app and any open files, then try again.');
+  }
+  try {
+    await fs.promises.rm(trash, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return { removed: true };
+  } catch (err) {
+    return { removed: false, leftover: trash };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Finding and classifying apps
+// ---------------------------------------------------------------------------
+
+// Editors built on VS Code. Only these understand --extensions-dir. JetBrains, Visual Studio
+// and Sublime Text would treat the flags as files to open, so they use standard mode.
+const IDE_NAMES = ['antigravity', 'cursor', 'code', 'vscodium', 'vscode', 'windsurf', 'trae', 'kiro', 'positron'];
+const IDE_FOLDERS = ['vs code', 'vscode', 'cursor', 'antigravity', 'windsurf'];
+const FIREFOX_NAMES = ['firefox', 'waterfox', 'librewolf', 'floorp', 'zen'];
+const BROWSER_NAMES = [
+  'chrome', 'chromium', 'discord', 'slack', 'brave', 'msedge', 'edge', 'opera', 'vivaldi',
+  'teams', 'spotify', 'signal', 'whatsapp', 'notion', 'obsidian', 'electron'
+];
+const BROWSER_FOLDERS = ['chrome', 'discord', 'slack', 'brave'];
+
+function matchesName(name, keyword, minPartialLength) {
+  return (
+    name === keyword ||
+    [' ', '_', '-'].some(sep => name.startsWith(keyword + sep)) ||
+    (keyword.length >= minPartialLength && name.includes(keyword))
+  );
+}
+
+/**
+ * Pick the isolation mode from the exe's name and folder.
+ * Returns 'ide' | 'browser' | 'firefox' | 'standard'
  */
 function detectAppMode(exePath) {
   if (!exePath) return 'standard';
   const parsed = path.parse(exePath);
   const name = parsed.name.toLowerCase();
-  const parentFolder = path.basename(parsed.dir).toLowerCase();
+  const parent = path.basename(parsed.dir).toLowerCase();
 
-  const ideKeywords = [
-    'antigravity',
-    'cursor',
-    'code',
-    'vscodium',
-    'vscode',
-    'windsurf',
-    'sublime',
-    'sublime_text',
-    'idea64',
-    'idea',
-    'pycharm64',
-    'pycharm',
-    'webstorm64',
-    'webstorm',
-    'clion64',
-    'clion',
-    'studio64',
-    'devenv'
-  ];
-
-  for (const kw of ideKeywords) {
-    if (
-      name === kw ||
-      name.startsWith(`${kw}_`) ||
-      name.startsWith(`${kw}-`) ||
-      name.endsWith(`_${kw}`) ||
-      name.endsWith(`-${kw}`) ||
-      (kw.length >= 6 && name.includes(kw))
-    ) {
-      return 'ide';
-    }
-  }
-
-  if (
-    parentFolder.includes('vs code') ||
-    parentFolder.includes('vscode') ||
-    parentFolder.includes('cursor') ||
-    parentFolder.includes('antigravity') ||
-    parentFolder.includes('windsurf')
-  ) {
-    return 'ide';
-  }
-
-  const browserKeywords = [
-    'chrome',
-    'chromium',
-    'discord',
-    'slack',
-    'brave',
-    'msedge',
-    'edge',
-    'opera',
-    'vivaldi',
-    'teams',
-    'spotify',
-    'telegram',
-    'signal',
-    'whatsapp',
-    'notion',
-    'obsidian',
-    'electron'
-  ];
-
-  for (const kw of browserKeywords) {
-    if (
-      name === kw ||
-      name.startsWith(`${kw}_`) ||
-      name.startsWith(`${kw}-`) ||
-      (kw.length >= 5 && name.includes(kw))
-    ) {
-      return 'browser';
-    }
-  }
-
-  if (
-    parentFolder.includes('chrome') ||
-    parentFolder.includes('discord') ||
-    parentFolder.includes('slack') ||
-    parentFolder.includes('brave') ||
-    parentFolder === 'msedge' ||
-    parentFolder === 'edge'
-  ) {
-    return 'browser';
-  }
-
+  if (IDE_NAMES.some(kw => matchesName(name, kw, 6))) return 'ide';
+  if (IDE_FOLDERS.some(kw => parent.includes(kw))) return 'ide';
+  if (FIREFOX_NAMES.some(kw => matchesName(name, kw, 7))) return 'firefox';
+  if (BROWSER_NAMES.some(kw => matchesName(name, kw, 5))) return 'browser';
+  if (BROWSER_FOLDERS.some(kw => parent.includes(kw)) || parent === 'msedge' || parent === 'edge') return 'browser';
   return 'standard';
 }
 
+function compareVersions(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
 /**
- * Parse an argument string respecting double and single quotes.
+ * Discord, Slack and similar apps install every update into a new app-1.2.3 folder.
+ * Returns the exe inside the newest one, or null.
+ */
+function findNewestVersionedExe(installDir, exeName) {
+  let entries;
+  try {
+    entries = fs.readdirSync(installDir, { withFileTypes: true });
+  } catch (err) {
+    return null;
+  }
+  const versions = entries
+    .filter(e => e.isDirectory() && /^app-\d+(\.\d+)*$/i.test(e.name))
+    .map(e => e.name)
+    .sort((a, b) => compareVersions(b.slice(4), a.slice(4)));
+  for (const version of versions) {
+    const candidate = path.join(installDir, version, exeName);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Where a saved exe is now, following app updates. Returns null if the app is gone.
+ */
+function locateExecutable(exePath) {
+  if (!exePath) return null;
+  const dir = path.dirname(exePath);
+  if (/^app-\d/i.test(path.basename(dir))) {
+    const newest = findNewestVersionedExe(path.dirname(dir), path.basename(exePath));
+    if (newest) return newest;
+  }
+  return fs.existsSync(exePath) ? exePath : null;
+}
+
+// ---------------------------------------------------------------------------
+// Arguments and environment
+// ---------------------------------------------------------------------------
+
+/**
+ * Split an argument string the way a shell would, removing the quotes.
+ * A quote with no partner is kept as a normal character, e.g. --title=It's
  */
 function parseArgsString(str) {
-  if (!str || typeof str !== 'string' || !str.trim()) return [];
+  if (typeof str !== 'string') return [];
   const args = [];
   let current = '';
-  let inDouble = false;
-  let inSingle = false;
+  let started = false;
+  let quote = null;
 
   for (let i = 0; i < str.length; i++) {
     const char = str[i];
-    if (char === '"' && !inSingle) {
-      inDouble = !inDouble;
-      current += char;
-    } else if (char === "'" && !inDouble) {
-      inSingle = !inSingle;
-      current += char;
-    } else if (/\s/.test(char) && !inDouble && !inSingle) {
-      if (current.length > 0) {
-        args.push(cleanArgQuotes(current));
-        current = '';
-      }
+    if (quote) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    const canOpen = char === '"' || (char === "'" && (current === '' || current.endsWith('=')));
+    if (canOpen && str.indexOf(char, i + 1) !== -1) {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (current || started) args.push(current);
+      current = '';
+      started = false;
     } else {
       current += char;
     }
   }
-
-  if (current.length > 0) {
-    args.push(cleanArgQuotes(current));
-  }
-
+  if (current || started) args.push(current);
   return args;
 }
 
-function cleanArgQuotes(arg) {
-  if (!arg) return '';
-  if ((arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith("'") && arg.endsWith("'"))) {
-    return arg.slice(1, -1);
+function getModeArgs(appMode, dataDir, extsDir) {
+  switch (appMode) {
+    case 'ide':
+      return ['--new-window', '--user-data-dir', dataDir, '--extensions-dir', extsDir];
+    case 'browser':
+      return [`--user-data-dir=${dataDir}`];
+    case 'firefox':
+      return ['-no-remote', '-profile', dataDir];
+    default:
+      return [];
   }
-  const eqIndex = arg.indexOf('=');
-  if (eqIndex !== -1) {
-    const key = arg.slice(0, eqIndex);
-    const val = arg.slice(eqIndex + 1);
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      return `${key}=${val.slice(1, -1)}`;
-    }
-  }
-  return arg;
 }
 
-/**
- * Generate launch arguments for child_process.spawn array format.
- */
 function getLaunchArgs(appMode, profileRoot, customArgsStr = '') {
-  const args = [];
-  const mode = appMode || 'standard';
-
-  if (mode === 'ide') {
-    args.push(
-      '--new-window',
-      '--user-data-dir',
-      path.join(profileRoot, 'Data'),
-      '--extensions-dir',
-      path.join(profileRoot, 'Exts')
-    );
-  } else if (mode === 'browser') {
-    args.push(`--user-data-dir=${path.join(profileRoot, 'Data')}`);
-  }
-
-  if (customArgsStr && typeof customArgsStr === 'string' && customArgsStr.trim()) {
-    const extra = parseArgsString(customArgsStr);
-    args.push(...extra);
-  }
-
-  return args;
-}
-
-/**
- * Format arguments into a CLI command string suitable for .bat files.
- */
-function formatArgsForBat(args) {
-  return args
-    .map(arg => {
-      if (arg.includes(' ') || arg.includes('\t') || arg.includes('"')) {
-        return `"${arg.replace(/"/g, '""')}"`;
-      }
-      return arg;
-    })
-    .join(' ');
-}
-
-/**
- * Generate the isolated environment variables dictionary.
- */
-function getEnvironmentVariables(profileRoot, folderName) {
-  const parsedRoot = path.parse(profileRoot);
-  const homeDrive = parsedRoot.root.replace(/[\\\/]$/, '') || 'C:';
-
-  const env = { ...process.env };
-  env.USERPROFILE = profileRoot;
-  env.HOMEPATH = `\\${folderName}`;
-  env.HOMEDRIVE = homeDrive;
-  env.APPDATA = path.join(profileRoot, 'AppData', 'Roaming');
-  env.LOCALAPPDATA = path.join(profileRoot, 'AppData', 'Local');
-  env.TEMP = path.join(profileRoot, 'AppData', 'Local', 'Temp');
-  env.TMP = path.join(profileRoot, 'AppData', 'Local', 'Temp');
-  env.SSH_CONNECTION = '127.0.0.1 1234 127.0.0.1 22';
-
-  return env;
-}
-
-/**
- * Generate launch.bat file content.
- */
-function generateBatContent(space, profileRoot, folderName) {
-  const parsedRoot = path.parse(profileRoot);
-  const homeDrive = parsedRoot.root.replace(/[\\\/]$/, '') || 'C:';
-  const exeDir = path.dirname(space.exePath);
-
-  let launchArgsStr = '';
-  if (space.appMode === 'ide') {
-    launchArgsStr = '--new-window --user-data-dir "%PROFILE_ROOT%\\Data" --extensions-dir "%PROFILE_ROOT%\\Exts"';
-  } else if (space.appMode === 'browser') {
-    launchArgsStr = '--user-data-dir="%PROFILE_ROOT%\\Data"';
-  }
-
-  if (space.customArgs && typeof space.customArgs === 'string' && space.customArgs.trim()) {
-    const customParsed = parseArgsString(space.customArgs);
-    const customBatStr = formatArgsForBat(customParsed);
-    if (customBatStr) {
-      launchArgsStr = launchArgsStr ? `${launchArgsStr} ${customBatStr}` : customBatStr;
-    }
-  }
-
-  const startCmd = launchArgsStr
-    ? `start "" "${space.exePath}" ${launchArgsStr}`
-    : `start "" "${space.exePath}"`;
-
   return [
-    '@echo off',
-    'setlocal',
-    `rem Spaces Multi-Account Profile Launcher: ${space.appName} [${space.name}]`,
-    `set "PROFILE_ROOT=${profileRoot}"`,
-    'if not exist "%PROFILE_ROOT%\\AppData\\Roaming" mkdir "%PROFILE_ROOT%\\AppData\\Roaming"',
-    'if not exist "%PROFILE_ROOT%\\AppData\\Local" mkdir "%PROFILE_ROOT%\\AppData\\Local"',
-    'if not exist "%PROFILE_ROOT%\\AppData\\Local\\Temp" mkdir "%PROFILE_ROOT%\\AppData\\Local\\Temp"',
-    'if not exist "%PROFILE_ROOT%\\Data" mkdir "%PROFILE_ROOT%\\Data"',
-    'if not exist "%PROFILE_ROOT%\\Exts" mkdir "%PROFILE_ROOT%\\Exts"',
+    ...getModeArgs(appMode, path.join(profileRoot, 'Data'), path.join(profileRoot, 'Exts')),
+    ...parseArgsString(customArgsStr)
+  ];
+}
+
+/**
+ * The profile folder split into the two parts Windows expects: HOMEDRIVE + HOMEPATH.
+ */
+function getHomeParts(profileRoot) {
+  const homeDrive = path.parse(profileRoot).root.replace(/[\\/]$/, '') || 'C:';
+  return { homeDrive, homePath: profileRoot.slice(homeDrive.length) || '\\' };
+}
+
+/**
+ * Environment for a space: a copy of the current one with every user folder moved into the profile.
+ */
+function getEnvironmentVariables(profileRoot) {
+  const { homeDrive, homePath } = getHomeParts(profileRoot);
+  const local = path.join(profileRoot, 'AppData', 'Local');
+  const overrides = {
+    USERPROFILE: profileRoot,
+    HOMEDRIVE: homeDrive,
+    HOMEPATH: homePath,
+    APPDATA: path.join(profileRoot, 'AppData', 'Roaming'),
+    LOCALAPPDATA: local,
+    TEMP: path.join(local, 'Temp'),
+    TMP: path.join(local, 'Temp'),
+    SSH_CONNECTION: FAKE_SSH_CONNECTION
+  };
+
+  // Windows variable names ignore case, but a plain object doesn't.
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase() in overrides || PARENT_ONLY_ENV.test(key)) continue;
+    env[key] = value;
+  }
+  return Object.assign(env, overrides);
+}
+
+// ---------------------------------------------------------------------------
+// Launch script (.bat)
+// ---------------------------------------------------------------------------
+
+function escapeBatPercent(str) {
+  return String(str).replace(/%/g, '%%');
+}
+
+/**
+ * Quote one argument so cmd.exe passes it to the program unchanged.
+ */
+function quoteArgForBat(arg) {
+  if (/^[\w\-./\\:=@+]+$/.test(arg)) return arg;
+
+  const quoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+  if (!arg.includes('"')) return escapeBatPercent(quoted);
+
+  // With quotes inside the value cmd.exe loses track of what is quoted, so escape every special character.
+  return quoted.replace(/[()!^"<>&|]/g, '^$&').replace(/%/g, '%%');
+}
+
+function formatArgsForBat(args) {
+  return args.map(quoteArgForBat).join(' ');
+}
+
+function generateBatContent(space, profileRoot) {
+  const { homeDrive, homePath } = getHomeParts(profileRoot);
+  const modeArgs = {
+    ide: '--new-window --user-data-dir "%PROFILE_ROOT%\\Data" --extensions-dir "%PROFILE_ROOT%\\Exts"',
+    browser: '--user-data-dir="%PROFILE_ROOT%\\Data"',
+    firefox: '-no-remote -profile "%PROFILE_ROOT%\\Data"'
+  };
+  const startCmd = [
+    'start ""',
+    `"${escapeBatPercent(space.exePath)}"`,
+    modeArgs[space.appMode],
+    formatArgsForBat(parseArgsString(space.customArgs))
+  ].filter(Boolean).join(' ');
+
+  const title = `${space.appName} [${space.name}]`.replace(/[\r\n]+/g, ' ');
+  const lines = [
+    `rem Dup Space launcher: ${escapeBatPercent(title)}`,
+    `set "PROFILE_ROOT=${escapeBatPercent(profileRoot)}"`,
+    ...['AppData\\Roaming', 'AppData\\Local', 'AppData\\Local\\Temp', 'Data', 'Exts'].map(
+      dir => `if not exist "%PROFILE_ROOT%\\${dir}" mkdir "%PROFILE_ROOT%\\${dir}"`
+    ),
     '',
     'set "USERPROFILE=%PROFILE_ROOT%"',
-    `set "HOMEPATH=\\${folderName}"`,
-    `set "HOMEDRIVE=${homeDrive}"`,
+    `set "HOMEDRIVE=${escapeBatPercent(homeDrive)}"`,
+    `set "HOMEPATH=${escapeBatPercent(homePath)}"`,
     'set "APPDATA=%PROFILE_ROOT%\\AppData\\Roaming"',
     'set "LOCALAPPDATA=%PROFILE_ROOT%\\AppData\\Local"',
     'set "TEMP=%PROFILE_ROOT%\\AppData\\Local\\Temp"',
     'set "TMP=%PROFILE_ROOT%\\AppData\\Local\\Temp"',
-    'set "SSH_CONNECTION=127.0.0.1 1234 127.0.0.1 22"',
+    `set "SSH_CONNECTION=${FAKE_SSH_CONNECTION}"`,
+    'set "ELECTRON_RUN_AS_NODE="',
     '',
-    `cd /d "${exeDir}"`,
+    `cd /d "${escapeBatPercent(path.dirname(space.exePath))}"`,
     startCmd,
     'exit /b 0'
-  ].join('\r\n');
+  ];
+
+  // cmd.exe reads .bat files in the old system code page unless told they are UTF-8.
+  const needsUtf8 = /[^\x00-\x7f]/.test(lines.join('\n'));
+  return ['@echo off', 'setlocal DisableDelayedExpansion', ...(needsUtf8 ? ['chcp 65001 >nul'] : []), ...lines].join('\r\n');
 }
 
 /**
- * Generate launch_silent.vbs content.
+ * Write launch.bat into the profile folder, so the space also works without Dup Space.
  */
-function generateSilentVbsContent(batPath) {
-  const profileDir = path.dirname(batPath);
-  return [
-    'Set WshShell = CreateObject("WScript.Shell")',
-    `WshShell.CurrentDirectory = "${profileDir.replace(/"/g, '""')}"`,
-    `WshShell.Run chr(34) & "${batPath.replace(/"/g, '""')}" & chr(34), 0, False`,
-    'Set WshShell = Nothing'
-  ].join('\r\n');
+function writeLaunchScript(space, profileRoot) {
+  ensureProfileDirectories(profileRoot);
+  const batPath = path.join(profileRoot, 'launch.bat');
+  fs.writeFileSync(batPath, generateBatContent(space, profileRoot), 'utf8');
+  return batPath;
 }
 
-/**
- * Create a Windows .lnk shortcut using WScript.Shell via temporary VBScript.
- */
-function createWindowsShortcut({ shortcutPath, targetPath, args, iconPath, workingDir, description, windowStyle = 1 }) {
-  const tempVbs = path.join(
-    os.tmpdir(),
-    `spaces_lnk_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.vbs`
-  );
+// ---------------------------------------------------------------------------
+// Launching
+// ---------------------------------------------------------------------------
 
-  // In VBScript, strings are enclosed in double quotes. Double quotes inside are escaped by doubling ("").
-  // Backslashes are NOT escape characters in VBScript!
-  const cleanShortcut = shortcutPath.replace(/"/g, '""');
-  const cleanTarget = targetPath.replace(/"/g, '""');
-  const cleanArgs = args ? args.replace(/"/g, '""') : '';
-  const cleanIcon = iconPath ? (iconPath + ',0').replace(/"/g, '""') : '';
-  const cleanWorkDir = workingDir ? workingDir.replace(/"/g, '""') : '';
-  const cleanDesc = description ? description.replace(/"/g, '""') : '';
-
-  const vbsLines = [
-    'Set ws = CreateObject("WScript.Shell")',
-    `Set sc = ws.CreateShortcut("${cleanShortcut}")`,
-    `sc.TargetPath = "${cleanTarget}"`,
-    cleanArgs ? `sc.Arguments = "${cleanArgs}"` : '',
-    cleanIcon ? `sc.IconLocation = "${cleanIcon}"` : '',
-    cleanWorkDir ? `sc.WorkingDirectory = "${cleanWorkDir}"` : '',
-    cleanDesc ? `sc.Description = "${cleanDesc}"` : '',
-    `sc.WindowStyle = ${windowStyle}`,
-    'sc.Save',
-    'Set sc = Nothing',
-    'Set ws = Nothing'
-  ].filter(Boolean);
-
-  fs.writeFileSync(tempVbs, vbsLines.join('\r\n'), 'utf8');
-  try {
-    execSync(`cscript.exe //NoLogo "${tempVbs}"`, { stdio: 'pipe' });
-  } finally {
-    try {
-      if (fs.existsSync(tempVbs)) fs.unlinkSync(tempVbs);
-    } catch (e) {}
+function describeLaunchError(err, exePath) {
+  switch (err.code) {
+    case 'EACCES':
+    case 'EPERM':
+      return new Error('Windows blocked this app. It may need administrator rights, which a separate space can\'t give it.');
+    case 'ENOENT':
+      return new Error(`App not found: ${exePath}`);
+    case 'UNKNOWN':
+      return new Error('This file isn\'t a program that Windows can run.');
+    default:
+      return new Error(`${path.basename(exePath)} didn't start (${err.code || err.message}).`);
   }
 }
 
 /**
- * Write launch.bat and launch_silent.vbs into the profile directory.
- */
-function writeLaunchScripts(space, profileRoot) {
-  ensureProfileDirectories(profileRoot);
-  const folderName = path.basename(profileRoot);
-
-  const batPath = path.join(profileRoot, 'launch.bat');
-  const batContent = generateBatContent(space, profileRoot, folderName);
-  fs.writeFileSync(batPath, batContent, 'utf8');
-
-  const vbsPath = path.join(profileRoot, 'launch_silent.vbs');
-  const vbsContent = generateSilentVbsContent(batPath);
-  fs.writeFileSync(vbsPath, vbsContent, 'utf8');
-
-  return { batPath, vbsPath };
-}
-
-/**
- * Launch an isolated Space process directly from Electron.
+ * Start the app inside its space. Resolves once Windows has really started the process.
  */
 function launchSpace(space, profileRoot) {
-  if (!fs.existsSync(space.exePath)) {
-    throw new Error(`Executable not found at path: ${space.exePath}`);
-  }
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(space.exePath)) {
+      reject(new Error(`App not found: ${space.exePath}`));
+      return;
+    }
+    writeLaunchScript(space, profileRoot);
+    const args = getLaunchArgs(space.appMode, profileRoot, space.customArgs);
 
-  ensureProfileDirectories(profileRoot);
-  const { batPath } = writeLaunchScripts(space, profileRoot);
-  const folderName = path.basename(profileRoot);
-  const customEnv = getEnvironmentVariables(profileRoot, folderName);
-  const args = getLaunchArgs(space.appMode, profileRoot, space.customArgs);
-
-  const child = spawn(space.exePath, args, {
-    detached: true,
-    stdio: 'ignore',
-    cwd: path.dirname(space.exePath),
-    env: customEnv
+    let child;
+    try {
+      child = spawn(space.exePath, args, {
+        detached: true,
+        stdio: 'ignore',
+        cwd: path.dirname(space.exePath),
+        env: getEnvironmentVariables(profileRoot)
+      });
+    } catch (err) {
+      reject(describeLaunchError(err, space.exePath));
+      return;
+    }
+    child.once('error', err => reject(describeLaunchError(err, space.exePath)));
+    child.once('spawn', () => {
+      child.unref();
+      resolve({ pid: child.pid, profileRoot, args });
+    });
   });
+}
 
-  child.on('error', (err) => {
-    console.error(`Failed to launch child process for space "${space.name}":`, err.message);
-  });
+// ---------------------------------------------------------------------------
+// Saved spaces and settings
+// ---------------------------------------------------------------------------
 
-  child.unref();
-
+function readStoreFile(file) {
+  const data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  const settings = data.settings || {};
   return {
-    pid: child.pid,
-    profileRoot,
-    batPath,
-    args
+    spaces: Array.isArray(data.spaces) ? data.spaces : [],
+    settings: { ...settings, baseDir: settings.baseDir || DEFAULT_BASE_DIR }
   };
 }
 
 /**
- * Create a silent Desktop shortcut for a space.
- */
-function createSpaceDesktopShortcut(space, profileRoot, desktopDir) {
-  const targetDesktop = desktopDir || path.join(os.homedir(), 'Desktop');
-  if (!fs.existsSync(targetDesktop)) {
-    fs.mkdirSync(targetDesktop, { recursive: true });
-  }
-
-  const { vbsPath } = writeLaunchScripts(space, profileRoot);
-  const safeAppName = sanitizeName(space.appName);
-  const safeSpaceName = sanitizeName(space.name);
-  const shortcutFilename = `${safeAppName} (${safeSpaceName}).lnk`;
-  const shortcutPath = path.join(targetDesktop, shortcutFilename);
-
-  // Silent shortcut: points to wscript.exe running launch_silent.vbs with window style 0
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-  const wscriptPath = path.join(systemRoot, 'System32', 'wscript.exe');
-
-  createWindowsShortcut({
-    shortcutPath,
-    targetPath: fs.existsSync(wscriptPath) ? wscriptPath : 'wscript.exe',
-    args: `"${vbsPath}"`,
-    iconPath: space.exePath,
-    workingDir: path.dirname(space.exePath),
-    description: `Spaces Isolated Profile: ${space.appName} (${space.name})`,
-    windowStyle: 1
-  });
-
-  return {
-    shortcutPath,
-    shortcutFilename
-  };
-}
-
-/**
- * Create a desktop shortcut for the Spaces application itself.
- */
-function createAppDesktopShortcut(appDir, desktopDir) {
-  const targetDesktop = desktopDir || path.join(os.homedir(), 'Desktop');
-  if (!fs.existsSync(targetDesktop)) {
-    fs.mkdirSync(targetDesktop, { recursive: true });
-  }
-
-  const shortcutPath = path.join(targetDesktop, 'Spaces.lnk');
-  const targetDir = path.resolve(appDir || __dirname);
-  const iconPath = path.join(targetDir, 'assets', 'icon.ico');
-
-  // We create a launch.bat and launch_silent.vbs inside appDir for Spaces
-  const batPath = path.join(targetDir, 'launch_spaces.bat');
-  const vbsPath = path.join(targetDir, 'launch_spaces_silent.vbs');
-
-  const batContent = [
-    '@echo off',
-    'cd /d "%~dp0"',
-    'if exist "%~dp0node_modules\\electron\\dist\\electron.exe" (',
-    '    start "" "%~dp0node_modules\\electron\\dist\\electron.exe" .',
-    ') else (',
-    '    start "" npx electron .',
-    ')',
-    'exit /b 0'
-  ].join('\r\n');
-  fs.writeFileSync(batPath, batContent, 'utf8');
-
-  const vbsContent = [
-    'Set WshShell = CreateObject("WScript.Shell")',
-    `WshShell.CurrentDirectory = "${targetDir.replace(/"/g, '""')}"`,
-    `WshShell.Run chr(34) & "${batPath.replace(/"/g, '""')}" & chr(34), 0, False`,
-    'Set WshShell = Nothing'
-  ].join('\r\n');
-  fs.writeFileSync(vbsPath, vbsContent, 'utf8');
-
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-  const wscriptPath = path.join(systemRoot, 'System32', 'wscript.exe');
-
-  createWindowsShortcut({
-    shortcutPath,
-    targetPath: fs.existsSync(wscriptPath) ? wscriptPath : 'wscript.exe',
-    args: `"${vbsPath}"`,
-    iconPath: fs.existsSync(iconPath) ? iconPath : undefined,
-    workingDir: targetDir,
-    description: 'Spaces - Multi-Account App Isolator',
-    windowStyle: 1
-  });
-
-  return { shortcutPath };
-}
-
-/**
- * Storage manager: loads spaces and settings from a JSON file.
+ * Load the saved spaces. A damaged file is kept next to the original and the last good
+ * backup is used instead, so the next save can't replace the list with an empty one.
  */
 function loadStore(storePath) {
-  try {
-    if (fs.existsSync(storePath)) {
-      const raw = fs.readFileSync(storePath, 'utf8');
-      const data = JSON.parse(raw);
-      return {
-        spaces: Array.isArray(data.spaces) ? data.spaces : [],
-        settings: {
-          baseDir: data.settings?.baseDir || DEFAULT_BASE_DIR,
-          ...(data.settings || {})
-        }
-      };
+  if (fs.existsSync(storePath)) {
+    try {
+      return readStoreFile(storePath);
+    } catch (err) {
+      fs.copyFileSync(storePath, `${storePath}.damaged-${Date.now()}`);
     }
-  } catch (err) {
-    console.error('Failed to read store, initializing default:', err);
   }
-
-  return {
-    spaces: [],
-    settings: {
-      baseDir: DEFAULT_BASE_DIR
-    }
-  };
+  try {
+    return { ...readStoreFile(`${storePath}.bak`), recovered: true };
+  } catch (err) {
+    return { spaces: [], settings: { baseDir: DEFAULT_BASE_DIR } };
+  }
 }
 
 /**
- * Storage manager: saves spaces and settings to a JSON file.
+ * Save through a temporary file, so a crash or full disk can't leave half a file behind.
  */
 function saveStore(storePath, data) {
-  const dir = path.dirname(storePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
+  fs.mkdirSync(path.dirname(storePath), { recursive: true });
   const payload = {
     spaces: data.spaces || [],
-    settings: {
-      baseDir: DEFAULT_BASE_DIR,
-      ...(data.settings || {})
-    },
+    settings: { baseDir: DEFAULT_BASE_DIR, ...(data.settings || {}) },
     updatedAt: Date.now()
   };
-  fs.writeFileSync(storePath, JSON.stringify(payload, null, 2), 'utf8');
+
+  const tempPath = `${storePath}.tmp`;
+  const fd = fs.openSync(tempPath, 'w');
+  try {
+    fs.writeSync(fd, JSON.stringify(payload, null, 2), null, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    readStoreFile(storePath);
+    fs.copyFileSync(storePath, `${storePath}.bak`);
+  } catch (err) {
+    // Nothing usable to back up yet.
+  }
+  fs.renameSync(tempPath, storePath);
   return payload;
 }
 
@@ -571,19 +493,21 @@ module.exports = {
   sanitizeName,
   getProfileFolderName,
   getProfileRoot,
+  getUniqueProfileRoot,
   ensureProfileDirectories,
+  assertWritableFolder,
+  isProfileFolder,
+  deleteProfileFolder,
   detectAppMode,
+  findNewestVersionedExe,
+  locateExecutable,
   parseArgsString,
   getLaunchArgs,
   formatArgsForBat,
   getEnvironmentVariables,
   generateBatContent,
-  generateSilentVbsContent,
-  createWindowsShortcut,
-  writeLaunchScripts,
+  writeLaunchScript,
   launchSpace,
-  createSpaceDesktopShortcut,
-  createAppDesktopShortcut,
   loadStore,
   saveStore
 };
