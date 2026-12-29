@@ -114,6 +114,13 @@ async function run() {
   assert.deepStrictEqual(savedSpaces().map(s => s.id), ['old', b.id]);
   console.log('  ok    deleting removes one space, and only when nothing uses it');
 
+  // The first name is free again now, so B's own shortcut is no longer the first one to look at.
+  const renamed = path.join(desktop, 'My work account.lnk');
+  fs.copyFileSync(linkB, renamed);
+  await api('deleteSpace', b.id, true);
+  assert.deepStrictEqual(fs.readdirSync(desktop), ['Dup Space.lnk']);
+  console.log('  ok    every desktop shortcut of a deleted space goes with it');
+
   await assert.rejects(api('saveSettings', { baseDir: path.join(exported, 'x') }), /can't write/);
   assert.strictEqual(engine.loadStore(storeFile).settings.baseDir, baseDir);
   console.log('  ok    a bad storage folder is refused');

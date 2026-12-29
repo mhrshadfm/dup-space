@@ -163,6 +163,18 @@ function getSpaceShortcutPath(space) {
   return file;
 }
 
+/**
+ * All desktop shortcuts that start this space, whatever they are called now.
+ */
+function findSpaceShortcuts(space) {
+  const desktop = app.getPath('desktop');
+  if (!fs.existsSync(desktop)) return [];
+  return fs.readdirSync(desktop)
+    .filter(name => /\.lnk$/i.test(name))
+    .map(name => path.join(desktop, name))
+    .filter(file => isShortcutForSpace(file, space));
+}
+
 function writeShortcut(file, options) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (!shell.writeShortcutLink(file, 'create', options)) {
@@ -362,8 +374,7 @@ ipcMain.handle('spaces:delete-space', async (event, { spaceId, deleteDataFolder 
   // Data first: if the app is still running this throws, and the space stays in the list.
   const result = deleteDataFolder ? await engine.deleteProfileFolder(space.profileRoot, others) : {};
 
-  const shortcut = getSpaceShortcutPath(space);
-  if (fs.existsSync(shortcut)) fs.rmSync(shortcut, { force: true });
+  for (const shortcut of findSpaceShortcuts(space)) fs.rmSync(shortcut, { force: true });
 
   store.spaces = store.spaces.filter(s => s.id !== spaceId);
   saveAppData();
