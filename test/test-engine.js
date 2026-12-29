@@ -265,6 +265,26 @@ test('a damaged spaces file is recovered from the backup', () => {
   assert(fs.readdirSync(path.dirname(file)).some(f => f.includes('.damaged-')), 'the damaged file must be kept');
 });
 
+test('a spaces file without its list is recovered from the backup', () => {
+  const file = path.join(tmp, 'store-no-list', 'spaces.json');
+  const good = { spaces: [{ id: '1' }], settings: { baseDir: 'D:\\MySpaces' } };
+  engine.saveStore(file, good);
+  engine.saveStore(file, good);
+
+  // Valid JSON, but not what Dup Space writes.
+  for (const content of ['{}', '{"settings":{"baseDir":"D:\\\\MySpaces"}}', '{"spaces":null}', '[]', 'null']) {
+    fs.writeFileSync(file, content);
+    const loaded = engine.loadStore(file);
+    assert.deepStrictEqual(loaded, { ...good, recovered: true }, content);
+    engine.saveStore(file, loaded);
+    assert.deepStrictEqual(engine.loadStore(`${file}.bak`).spaces, good.spaces, 'the backup must stay good');
+  }
+  assert(fs.readdirSync(path.dirname(file)).some(f => f.includes('.damaged-')), 'the damaged file must be kept');
+
+  engine.saveStore(file, { ...good, spaces: [] });
+  assert.deepStrictEqual(engine.loadStore(file).spaces, [], 'an empty list is not damage');
+});
+
 test('a storage folder that can\'t be written to is refused', () => {
   engine.assertWritableFolder(path.join(tmp, 'new', 'folder'));
   const file = path.join(tmp, 'a-file');
