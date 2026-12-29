@@ -93,7 +93,11 @@ function isProfileFolder(folder) {
  * while any file inside is open, so a running app never loses only half of its data.
  */
 async function deleteProfileFolder(profileRoot, otherSpaces = []) {
-  if (!fs.existsSync(profileRoot)) return { removed: false };
+  if (!fs.existsSync(profileRoot)) {
+    const drive = path.parse(profileRoot).root;
+    if (fs.existsSync(drive)) return { removed: false };
+    throw new Error(`The drive ${drive} isn't connected, so its data can't be deleted. Connect it, or keep the data.`);
+  }
 
   if (!isProfileFolder(profileRoot)) {
     throw new Error(`"${profileRoot}" doesn't look like a Dup Space folder, so it was left alone.`);

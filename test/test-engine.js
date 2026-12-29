@@ -179,6 +179,11 @@ test('deleting only ever removes a space folder', async () => {
   assert.deepStrictEqual(await engine.deleteProfileFolder(root), { removed: false });
 });
 
+test('data on a drive that is not connected is not reported as deleted', async () => {
+  const letter = [...'ZYXWVUTSRQPONMLKJIHGFED'].find(l => !fs.existsSync(`${l}:\\`));
+  await assert.rejects(engine.deleteProfileFolder(`${letter}:\\AppSpaces\\Chrome_Work`), /isn't connected/);
+});
+
 test('a damaged spaces file is recovered from the backup', () => {
   const file = path.join(tmp, 'store', 'spaces.json');
   assert.deepStrictEqual(engine.loadStore(file), { spaces: [], settings: { baseDir: 'C:\\AppSpaces' } });
