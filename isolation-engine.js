@@ -325,6 +325,23 @@ function formatArgsForBat(args) {
   return args.map(quoteArgForBat).join(' ');
 }
 
+/**
+ * The lines that go to the app's folder. Apps that install every update into a new
+ * app-1.2.3 folder also remove the old one, so the script then looks for the newest.
+ */
+function getBatFolderLines(exePath) {
+  const dir = path.dirname(exePath);
+  const version = path.basename(dir);
+  if (!/^app-\d/i.test(version)) return [`cd /d "${escapeBatPercent(dir)}"`];
+  const exe = escapeBatPercent(path.basename(exePath));
+  return [
+    `cd /d "${escapeBatPercent(path.dirname(dir))}"`,
+    `set "APP_VERSION=${escapeBatPercent(version)}"`,
+    `if not exist "%APP_VERSION%\\${exe}" for /f "delims=" %%v in ('dir /b /ad /tc /od app-*') do if exist "%%v\\${exe}" set "APP_VERSION=%%v"`,
+    'cd /d "%APP_VERSION%"'
+  ];
+}
+
 function generateBatContent(space, profileRoot) {
   const { homeDrive, homePath } = getHomeParts(profileRoot);
   const modeArgs = {
@@ -332,9 +349,10 @@ function generateBatContent(space, profileRoot) {
     browser: '--user-data-dir="%PROFILE_ROOT%\\Data"',
     firefox: '-no-remote -profile "%PROFILE_ROOT%\\Data"'
   };
+  const folderLines = getBatFolderLines(space.exePath);
   const startCmd = [
     'start ""',
-    `"${escapeBatPercent(space.exePath)}"`,
+    folderLines.length > 1 ? `"%CD%\\${escapeBatPercent(path.basename(space.exePath))}"` : `"${escapeBatPercent(space.exePath)}"`,
     modeArgs[space.appMode],
     formatArgsForBat(parseArgsString(space.customArgs))
   ].filter(Boolean).join(' ');
@@ -357,7 +375,7 @@ function generateBatContent(space, profileRoot) {
     `set "SSH_CONNECTION=${FAKE_SSH_CONNECTION}"`,
     'set "ELECTRON_RUN_AS_NODE="',
     '',
-    `cd /d "${escapeBatPercent(path.dirname(space.exePath))}"`,
+    ...folderLines,
     startCmd,
     'exit /b 0'
   ];
