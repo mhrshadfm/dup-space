@@ -43,14 +43,27 @@ function folderKey(folder) {
 }
 
 /**
- * Like getProfileRoot, but never returns a folder that another space already uses.
+ * True if something is there that Dup Space didn't make. A space inside it would make
+ * the folder look like Dup Space's own, and deleting the space would delete everything.
+ */
+function isForeignFolder(folder) {
+  try {
+    return fs.readdirSync(folder).length > 0 && !isProfileFolder(folder);
+  } catch {
+    // Something unreadable, such as a file with that name. A drive that isn't ready has nothing there.
+    return fs.existsSync(folder);
+  }
+}
+
+/**
+ * Like getProfileRoot, but never returns a folder that another space or the user already uses.
  * "Work 1" and "Work_1" both clean up to the same name and would share their logins.
  */
 function getUniqueProfileRoot(baseDir, appName, spaceName, spaces = []) {
   const used = new Set(spaces.filter(s => s.profileRoot).map(s => folderKey(s.profileRoot)));
   const root = getProfileRoot(baseDir, appName, spaceName);
   let candidate = root;
-  for (let n = 2; used.has(folderKey(candidate)); n++) {
+  for (let n = 2; used.has(folderKey(candidate)) || isForeignFolder(candidate); n++) {
     candidate = `${root}_${n}`;
   }
   return candidate;

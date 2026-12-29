@@ -29,6 +29,44 @@ test('two spaces never share a folder', () => {
   assert.strictEqual(engine.getUniqueProfileRoot(tmp, 'Chrome', 'Work 1', []), root);
 });
 
+test('a new space stays out of a folder that was already there', async () => {
+  const base = path.join(tmp, 'Mine');
+  const mine = path.join(base, 'Chrome_Work');
+  fs.mkdirSync(mine, { recursive: true });
+  assert.strictEqual(engine.getUniqueProfileRoot(base, 'Chrome', 'Work'), mine, 'an empty folder can be used');
+
+  const file = path.join(mine, 'thesis.docx');
+  fs.writeFileSync(file, 'important');
+  const root = engine.getUniqueProfileRoot(base, 'Chrome', 'Work');
+  assert.strictEqual(root, `${mine}_2`);
+  engine.writeLaunchScript({ appName: 'Chrome', name: 'Work', exePath: node }, root);
+  assert.deepStrictEqual(await engine.deleteProfileFolder(root), { removed: true });
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'important');
+
+  // The data of a space that was removed from the list can still be picked up again.
+  const kept = path.join(base, 'Chrome_Kept');
+  engine.writeLaunchScript({ appName: 'Chrome', name: 'Kept', exePath: node }, kept);
+  assert.strictEqual(engine.getUniqueProfileRoot(base, 'Chrome', 'Kept'), kept);
+
+  fs.writeFileSync(path.join(base, 'Chrome_File'), 'a file, not a folder');
+  assert.strictEqual(engine.getUniqueProfileRoot(base, 'Chrome', 'File'), path.join(base, 'Chrome_File_2'));
+});
+
+test('a drive that is not ready does not keep the search for a folder going', () => {
+  const realReaddir = fs.readdirSync;
+  let calls = 0;
+  fs.readdirSync = () => {
+    if (++calls > 20) return []; // ends the search, so that the test fails instead of hanging
+    throw Object.assign(new Error('not ready'), { code: 'UNKNOWN' });
+  };
+  try {
+    const base = path.join(tmp, 'NotReady');
+    assert.strictEqual(engine.getUniqueProfileRoot(base, 'Chrome', 'Work'), path.join(base, 'Chrome_Work'));
+  } finally {
+    fs.readdirSync = realReaddir;
+  }
+});
+
 test('isolation mode fits the app', () => {
   const cases = {
     ide: ['C:\\p\\cursor\\Cursor.exe', 'C:\\Program Files\\Microsoft VS Code\\Code.exe', 'C:\\x\\Code - Insiders.exe', 'C:\\p\\Antigravity IDE\\Antigravity IDE.exe'],
