@@ -117,11 +117,13 @@ async function launchSpaceById(spaceId) {
   const space = requireSpace(spaceId);
   const exePath = engine.locateExecutable(space.exePath);
   if (!exePath) throw new Error(`App not found: ${space.exePath}`);
+  const updated = exePath !== space.exePath;
   space.exePath = exePath;
 
   const result = await engine.launchSpace(space, space.profileRoot);
   space.lastLaunched = Date.now();
   saveAppData();
+  if (updated) refreshSpaceShortcut(space);
   return { success: true, pid: result.pid, lastLaunched: space.lastLaunched };
 }
 
@@ -169,6 +171,15 @@ function writeShortcut(file, options) {
     throw new Error('Windows didn\'t let Dup Space create the shortcut.');
   }
   return file;
+}
+
+/**
+ * The shortcut of a space shows the icon from the app's own folder, which is gone after an update.
+ */
+function refreshSpaceShortcut(space) {
+  const file = getSpaceShortcutPath(space);
+  const link = fs.existsSync(file) && readShortcut(file);
+  if (link) shell.writeShortcutLink(file, 'update', { ...link, icon: space.exePath, iconIndex: 0 });
 }
 
 function createAppShortcut() {
