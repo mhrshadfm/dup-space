@@ -470,9 +470,11 @@ function launchSpace(space, profileRoot) {
 
 function readStoreFile(file) {
   const data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  // Dup Space always writes the list, even an empty one. Without it the file is damaged.
+  if (!Array.isArray(data.spaces)) throw new Error('The list of spaces is missing.');
   const settings = data.settings || {};
   return {
-    spaces: Array.isArray(data.spaces) ? data.spaces : [],
+    spaces: data.spaces,
     settings: { ...settings, baseDir: settings.baseDir || DEFAULT_BASE_DIR }
   };
 }
