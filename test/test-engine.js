@@ -115,6 +115,26 @@ test('the .bat file starts the app with the right folders and arguments', async 
   }
 });
 
+test('the .bat file still works after the app updated itself', async () => {
+  const install = path.join(tmp, "It's 100% & (x)");
+  const exe = version => path.join(install, version, 'Discord.exe');
+  const root = engine.getProfileRoot(tmp, 'Discord', 'Updated');
+  const out = path.join(tmp, 'updated.json');
+  const space = { appName: 'Discord', name: 'Updated', exePath: exe('app-1.0.9'), appMode: 'standard', customArgs: `"${probe}" "${out}" ${TRICKY_ARGS}` };
+  const bat = engine.writeLaunchScript(space, root);
+
+  // The update made two newer folders and removed the one the script was written for.
+  fs.mkdirSync(path.join(install, 'app-1.0.10'), { recursive: true });
+  fs.copyFileSync(node, exe('app-1.0.10'));
+  fs.mkdirSync(path.join(install, 'app-1.0.11-unfinished'));
+  const run = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${bat}""`], { encoding: 'utf8', timeout: 20000, windowsHide: true, windowsVerbatimArguments: true });
+  assert.strictEqual(run.stderr, '');
+  const seen = await readWhenReady(out);
+  assert.strictEqual(seen.cwd, path.dirname(exe('app-1.0.10')));
+  assert.strictEqual(seen.profile, root);
+  assert.deepStrictEqual(seen.args, engine.parseArgsString(TRICKY_ARGS));
+});
+
 test('embedded quotes survive the .bat file', () => {
   const out = path.join(tmp, 'quotes.json');
   const args = [probe, out, 'say "hi" & bye', 'C:\\x "y"\\'];
