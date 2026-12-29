@@ -1,0 +1,61 @@
+name: Bug report
+description: Something in Dup Space doesn't work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Thank you for reporting a problem. Please check first that you use the [latest version](https://github.com/mhrshadfm/dup-space/releases/latest)."
+  - type: textarea
+    id: what
+    attributes:
+      label: "What happened?"
+      description: "And what did you expect instead?"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "How can I make it happen again?"
+      description: "Step by step, starting from opening it"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Dup Space version"
+      placeholder: "For example 1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: "Windows version"
+      options:
+        - "Windows 11"
+        - "Windows 10"
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: "Which app did you copy?"
+      placeholder: "Name and version, for example Telegram Desktop 5.9"
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: "Which download do you use?"
+      options:
+        - "Installer"
+        - "ZIP"
+        - "From source"
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: "Screenshots or anything else"
+      description: "You can drag pictures into this box"
+    validations:
+      required: false
