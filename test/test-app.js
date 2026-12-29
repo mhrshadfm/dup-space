@@ -78,6 +78,9 @@ async function run() {
   const found = await api('inspectExe', dropped);
   assert.strictEqual(found.exePath, path.join(discord, 'app-1.0.10', 'Discord.exe'));
   assert.strictEqual(found.detectedMode, 'browser');
+  fs.copyFileSync(program, path.join(discord, 'app-1.0.10', 'My Chat App.exe'));
+  shell.writeShortcutLink(dropped, { target: path.join(discord, 'Update.exe'), args: '--processStart "My Chat App.exe"' });
+  assert.strictEqual((await api('inspectExe', dropped)).exePath, path.join(discord, 'app-1.0.10', 'My Chat App.exe'));
   await assert.rejects(api('inspectExe', __filename), /choose a Windows program/);
   console.log('  ok    dropped shortcuts lead to the real program');
 

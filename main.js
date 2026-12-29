@@ -87,9 +87,9 @@ function resolveProgram(filePath) {
       // Handled below as a shortcut without a target.
     }
     exePath = link.target || '';
-    const updaterTarget = /--processStart[= ]"?([^"\s]+\.exe)/i.exec(link.args || '');
+    const updaterTarget = /--processStart[= ](?:"([^"]+\.exe)"|([^"\s]+\.exe))/i.exec(link.args || '');
     if (/\\update\.exe$/i.test(exePath) && updaterTarget) {
-      exePath = engine.findNewestVersionedExe(path.dirname(exePath), updaterTarget[1]) || '';
+      exePath = engine.findNewestVersionedExe(path.dirname(exePath), updaterTarget[1] || updaterTarget[2]) || '';
     }
     if (!exePath || !fs.existsSync(exePath)) {
       throw new Error('This shortcut doesn\'t lead to a program file. Microsoft Store apps can\'t be used in a space.');
