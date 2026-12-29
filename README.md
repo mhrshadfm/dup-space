@@ -127,6 +127,12 @@ This runs three test suites at once: the engine, the window, and the whole app o
 
 ---
 
+## Contributing
+
+Found a bug or have an idea? [CONTRIBUTING.md](CONTRIBUTING.md) explains how to report it, run the project from source and send a change.
+
+---
+
 ## Author & License
 
 - **Creator & Owner:** [@mhrshadfm](https://www.instagram.com/mhrshadfm/)
