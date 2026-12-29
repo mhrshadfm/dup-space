@@ -64,11 +64,16 @@ test('each mode gets its own launch flags', () => {
 test('every user folder points inside the space', () => {
   process.env.ELECTRON_RUN_AS_NODE = '1';
   process.env.VSCODE_PID = '1';
+  const realHome = process.env.HOME;
+  process.env.HOME = 'C:\\Users\\Me';
   const root = 'C:\\AppSpaces\\Test_Work';
   const env = engine.getEnvironmentVariables(root);
+  if (realHome === undefined) delete process.env.HOME;
+  else process.env.HOME = realHome;
   delete process.env.ELECTRON_RUN_AS_NODE;
   delete process.env.VSCODE_PID;
   assert.strictEqual(env.USERPROFILE, root);
+  assert.strictEqual(env.HOME, root);
   assert.strictEqual(env.HOMEDRIVE + env.HOMEPATH, root);
   assert.strictEqual(env.APPDATA, `${root}\\AppData\\Roaming`);
   assert.strictEqual(env.LOCALAPPDATA, `${root}\\AppData\\Local`);
@@ -83,7 +88,7 @@ test('every user folder points inside the space', () => {
 const probe = path.join(tmp, 'probe.js');
 fs.writeFileSync(probe, `require('fs').writeFileSync(process.argv[2], JSON.stringify({
   args: process.argv.slice(3), cwd: process.cwd(), profile: process.env.USERPROFILE,
-  home: process.env.HOMEDRIVE + process.env.HOMEPATH, appdata: process.env.APPDATA }))`);
+  home: process.env.HOMEDRIVE + process.env.HOMEPATH, unixHome: process.env.HOME, appdata: process.env.APPDATA }))`);
 
 async function readWhenReady(file) {
   for (let i = 0; i < 100; i++) {
@@ -105,11 +110,13 @@ test('the .bat file starts the app with the right folders and arguments', async 
     const space = { appName: 'Probe', name, exePath: node, appMode: 'standard', customArgs: `"${probe}" "${out}" ${TRICKY_ARGS}` };
     const bat = engine.writeLaunchScript(space, root);
     // Quoted the same way Explorer does it on a double-click.
-    const run = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${bat}""`], { encoding: 'utf8', timeout: 20000, windowsHide: true, windowsVerbatimArguments: true });
+    const env = { ...process.env, HOME: 'C:\\Users\\Me' };
+    const run = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${bat}""`], { env, encoding: 'utf8', timeout: 20000, windowsHide: true, windowsVerbatimArguments: true });
     const seen = await readWhenReady(out);
     assert.strictEqual(run.stderr, '', 'the script must not print errors');
     assert.strictEqual(seen.profile, root);
     assert.strictEqual(seen.home, root);
+    assert.strictEqual(seen.unixHome, root);
     assert.strictEqual(seen.appdata, path.join(root, 'AppData', 'Roaming'));
     assert.deepStrictEqual(seen.args, engine.parseArgsString(TRICKY_ARGS));
   }

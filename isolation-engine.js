@@ -286,6 +286,7 @@ function getEnvironmentVariables(profileRoot) {
   const local = path.join(profileRoot, 'AppData', 'Local');
   const overrides = {
     USERPROFILE: profileRoot,
+    HOME: profileRoot, // Git and other tools from Unix look here first
     HOMEDRIVE: homeDrive,
     HOMEPATH: homePath,
     APPDATA: path.join(profileRoot, 'AppData', 'Roaming'),
@@ -370,6 +371,7 @@ function generateBatContent(space, profileRoot) {
     ),
     '',
     'set "USERPROFILE=%PROFILE_ROOT%"',
+    'set "HOME=%PROFILE_ROOT%"',
     `set "HOMEDRIVE=${escapeBatPercent(homeDrive)}"`,
     `set "HOMEPATH=${escapeBatPercent(homePath)}"`,
     'set "APPDATA=%PROFILE_ROOT%\\AppData\\Roaming"',
