@@ -94,6 +94,19 @@ async function run() {
   assert.strictEqual(await page('[...document.querySelectorAll(".card-meta-time")].filter(e => e.textContent.trim() === "Just now").length'), 2);
   console.log('  ok    spaces launch from the window and from a shortcut');
 
+  // After an update the app sits in a new folder, and the icon of the shortcut has to follow it.
+  const exeIn = version => path.join(discord, version, 'Discord.exe');
+  const c = await api('createSpace', { exePath: exeIn('app-1.0.10'), appName: 'Discord', name: 'Work', appMode: 'standard' });
+  const linkC = (await api('createDesktopShortcut', c.id)).shortcutPath;
+  assert.strictEqual(shell.readShortcutLink(linkC).icon, exeIn('app-1.0.10'));
+  fs.renameSync(path.join(discord, 'app-1.0.10'), path.join(discord, 'app-1.0.11'));
+  await api('launchSpace', c.id);
+  const updated = shell.readShortcutLink(linkC);
+  assert.strictEqual(updated.icon, exeIn('app-1.0.11'));
+  assert(updated.args.endsWith(`--launch-space=${c.id}`));
+  await api('deleteSpace', c.id, false);
+  console.log('  ok    a shortcut keeps its icon when the app updates itself');
+
   const exported = path.join(tmp, 'out.bat');
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: exported });
   await api('exportBat', a.id);
